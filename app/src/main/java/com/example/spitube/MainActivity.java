@@ -6,6 +6,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
@@ -28,8 +29,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.Scanner;
 import java.io.FileOutputStream;
 import android.Manifest;
+import android.content.ComponentName;
+import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
 import android.os.Environment;
+import android.os.IBinder;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -40,12 +44,31 @@ public class MainActivity extends AppCompatActivity {
     private ProgressBar progressBar;
     private EditText editUrl;
     private Button btnPlay;
+    private Button btnSave;
     private LinearLayout bottomPanel;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Runnable pollTask;
     private static final int STORAGE_PERMISSION_CODE = 1;
     private  String currentTaskId = null;
+    private String currentVideoUrl = null;
     private long currentPosition = 0;
+    private boolean isSaving = false;
+    private MediaService mediaService;
+    private boolean bound = false;
+    private ServiceConnection serviceConnection = new ServiceConnection() {
+        @Override
+        public void onServiceConnected(ComponentName name, IBinder service) {
+            MediaService.LocalBinder binder = (MediaService.LocalBinder) service;
+            mediaService = binder.getService();
+            mediaService.setPlayer(player);
+            bound = true;
+        }
+
+        @Override
+        public void onServiceDisconnected(ComponentName name) {
+            bound = false;
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -56,10 +79,16 @@ public class MainActivity extends AppCompatActivity {
         progressBar = findViewById(R.id.progressBar);
         editUrl = findViewById(R.id.editUrl);
         btnPlay = findViewById(R.id.btnPlay);
+        btnSave = findViewById(R.id.btnSave);
         bottomPanel = findViewById(R.id.bottomPanel);
 
         player = new ExoPlayer.Builder(this).build();
         playerView.setPlayer(player);
+
+        // Запуск MediaService
+        Intent serviceIntent = new Intent(this, MediaService.class);
+        startService(serviceIntent);
+        bindService(serviceIntent, serviceConnection, BIND_AUTO_CREATE);
 
         if (savedInstanceState !=null) {
             currentTaskId = savedInstanceState.getString("task_id");
@@ -79,6 +108,27 @@ public class MainActivity extends AppCompatActivity {
         btnPlay.setOnClickListener(v -> {
             String url = editUrl.getText().toString().trim();
             if (!url.isEmpty()) startVideo(url);
+        });
+
+        btnSave.setOnClickListener(v -> {
+            if (currentVideoUrl != null && currentTaskId != null) {
+                saveVideoToClient(currentVideoUrl, currentTaskId);
+            } else {
+                Toast.makeText(this, "Нет видео для сохранения", Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        btnSave.setOnTouchListener((v, event) -> {
+            switch (event.getAction()) {
+                case MotionEvent.ACTION_DOWN:
+                    v.setAlpha(0.5f);
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    v.setAlpha(1.0f);
+                    break;
+            }
+            return false;
         });
 
         // Автозапуск по "Поделиться"
@@ -115,29 +165,46 @@ public class MainActivity extends AppCompatActivity {
         runOnUiThread(() ->  bottomPanel.setVisibility(View.GONE));
 
         new Thread(() -> {
-            try {
-                String encoded = URLEncoder.encode(videoUrl, StandardCharsets.UTF_8.toString());
-                URL url = new URL(BASE_URL + "download?url=" + encoded);
-                Log.d(TAG, "Attempting to connect to: " + url.toString());
-                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                conn.setConnectTimeout(10000);
-                conn.setReadTimeout(15000);
+            int retries = 3;
+            for (int i = 0; i < retries; i++) {
+                try {
+                    String encoded = URLEncoder.encode(videoUrl, StandardCharsets.UTF_8.toString());
+                    URL url = new URL(BASE_URL + "download?url=" + encoded);
+                    Log.d(TAG, "Attempting to connect to: " + url.toString());
+                    HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                    conn.setConnectTimeout(40000);
+                    conn.setReadTimeout(45000);
 
-                int code = conn.getResponseCode();
-                if (code != 200) {
-                    showError("Сервер: " + code);
-                    return;
+                    int code = conn.getResponseCode();
+                    if (code != 200) {
+                        showError("Сервер: " + code);
+                        return;
+                    }
+
+                    String response = readStream(conn.getInputStream());
+                    String taskId = new JSONObject(response).getString("task_id");
+                    conn.disconnect();
+
+                    if (pollTask != null) {
+                        handler.removeCallbacks(pollTask);
+                        pollTask = null;
+                    }
+
+                    pollStatus(taskId);
+                    break;
+                } catch (Exception e) {
+                    if (i == retries - 1) {
+                        Log.e(TAG, "Failed to connect in startVideo after retries", e);
+                        showError("Ошибка после ретраев: " + e.getMessage());
+                    } else {
+                        try {
+                            Thread.sleep(5000);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
                 }
-
-                String response = readStream(conn.getInputStream());
-                String taskId = new JSONObject(response).getString("task_id");
-                conn.disconnect();
-
-                pollStatus(taskId);
-
-            } catch (Exception e) {
-                Log.e(TAG, "Failed to connect in startVideo", e);
-                showError("Ошибка: " + e.getMessage());
             }
         }).start();
     }
@@ -154,7 +221,8 @@ public class MainActivity extends AppCompatActivity {
                         URL url = new URL(BASE_URL + "status/" + taskId);
                         Log.d(TAG, "Polling status from: " + url.toString());
                         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                        conn.setConnectTimeout(8000);
+                        conn.setConnectTimeout(38000);
+                        conn.setReadTimeout(50000);
 
                         if (conn.getResponseCode() == 200) {
                             String json = readStream(conn.getInputStream());
@@ -163,26 +231,28 @@ public class MainActivity extends AppCompatActivity {
 
                             String finalUrl = obj.optString("play_url", playUrl);
                             if (!"no_file".equals(finalUrl)) {
+                                currentVideoUrl = finalUrl;
+                                currentTaskId = taskId;
                                 runOnUiThread(() -> {
                                     progressBar.setVisibility(ProgressBar.GONE);
                                     player.setMediaItem(MediaItem.fromUri(finalUrl));
                                     player.prepare();
                                     player.setPlayWhenReady(true);
-                                    bottomPanel.setVisibility(View.GONE);
+                                    bottomPanel.setVisibility(View.VISIBLE);
+                                    editUrl.setVisibility(View.GONE);
+                                    btnPlay.setVisibility(View.GONE);
+                                    btnSave.setVisibility(View.VISIBLE);
                                 });
-
-                                // Сохраняем видео на клиент (телефон)
-                                saveVideoToClient(finalUrl, taskId);
 
                                 return; // видео пошло — выходим из опроса
                             }
                         }
                         conn.disconnect();
-                        handler.postDelayed(this, 1000);
+                        handler.postDelayed(this, 4000);
 
                     } catch (Exception e) {
                         Log.e(TAG, "Error in pollStatus", e);
-                        handler.postDelayed(this, 1500);
+                        handler.postDelayed(this, 4000);
                     }
                 }).start();
             }
@@ -191,11 +261,14 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void saveVideoToClient(String videoUrl, String taskId) {
+        if (isSaving) return;
         new Thread(() -> {
             try {
+                isSaving = true;
                 URL url = new URL(videoUrl);
                 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                conn.setConnectTimeout(10000);
+                conn.setConnectTimeout(40000);
+                conn.setReadTimeout(50000);
 
                 if (conn.getResponseCode() != 200) {
                     return;
@@ -218,10 +291,12 @@ public class MainActivity extends AppCompatActivity {
                 output.close();
                 input.close();
                 conn.disconnect();
+                isSaving = false;
 
                 runOnUiThread(() -> Toast.makeText(this, "Видео сохранено в Movies/SpiTube", Toast.LENGTH_LONG).show());
 
             } catch (Exception e) {
+                isSaving = false;
                 runOnUiThread(() -> Toast.makeText(this, "Ошибка сохранения: " + e.getMessage(), Toast.LENGTH_LONG).show());
             }
         }).start();
@@ -239,7 +314,10 @@ public class MainActivity extends AppCompatActivity {
     private void showError(String msg) {
         runOnUiThread(() -> {
             progressBar.setVisibility(ProgressBar.GONE);
-            bottomPanel.setVisibility(View.GONE);
+            bottomPanel.setVisibility(View.VISIBLE);
+            editUrl.setVisibility(View.VISIBLE);
+            btnPlay.setVisibility(View.VISIBLE);
+            btnSave.setVisibility(View.GONE);
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
         });
     }
@@ -261,6 +339,11 @@ public class MainActivity extends AppCompatActivity {
             player.release();
         }
         if (pollTask != null) handler.removeCallbacks(pollTask);
+        if (bound) {
+            unbindService(serviceConnection);
+            bound = false;
+        }
+        stopService(new Intent(this, MediaService.class));
         super.onDestroy();
     }
 

@@ -30,26 +30,39 @@
         android:background="#CC000000"
         android:padding="12dp"
         android:paddingTop="16dp"
-    android:layout_marginTop="16dp">
+        android:layout_marginTop="16dp">
 
-    <EditText
-        android:id="@+id/editUrl"
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:layout_weight="1"
-        android:hint="Вставь ссылку"
-        android:textColor="#FFFFFF"
-        android:textColorHint="#88FFFFFF"
-        android:backgroundTint="#88FFFFFF" />
+        <EditText
+            android:id="@+id/editUrl"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:hint="Вставь ссылку"
+            android:textColor="#FFFFFF"
+            android:textColorHint="#88FFFFFF"
+            android:backgroundTint="#88FFFFFF" />
 
+        <Button
+            android:id="@+id/btnPlay"
+            android:layout_width="72dp"
+            android:layout_height="72dp"
+            android:layout_marginStart="8dp"
+            android:text="▶"
+            android:textSize="32sp"
+            android:background="#FF3F51B5"/>
+
+    </LinearLayout>
+
+    <!-- Кнопка Сохранить круглая в правом верхнем углу -->
     <Button
-        android:id="@+id/btnPlay"
+        android:id="@+id/btnSave"
         android:layout_width="72dp"
         android:layout_height="72dp"
-        android:layout_marginStart="8dp"
-        android:text="▶"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="50dp"
+        android:layout_marginEnd="16dp"
+        android:text="💾"
         android:textSize="32sp"
-        android:background="#FF3F51B5"/>
-
-</LinearLayout>
+        android:background="@drawable/circle_button"
+        android:visibility="gone"/>
     </FrameLayout>
